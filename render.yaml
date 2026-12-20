@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: smartbite
+    runtime: docker
+    plan: starter
+    branch: fix/security-hardening
+    healthCheckPath: /healthz
+    envVars:
+      - key: SECRET_KEY
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DATABASE_PATH
+        value: /app/data/nutrition_app.db
+    disk:
+      name: smartbite-data
+      mountPath: /app/data
+      sizeGB: 1
