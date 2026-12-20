@@ -657,7 +657,7 @@ def gemini_food_check(filepath):
             image.thumbnail((768, 768))
             buffer = BytesIO()
             image.convert('RGB').save(buffer, format='JPEG', quality=85)
-        response = genai.Client(api_key=key).models.generate_content(
+        response = genai.Client(api_key=key, http_options=types.HttpOptions(api_version='v1beta', timeout=30000)).models.generate_content(
             model=os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
             contents=[types.Part.from_bytes(data=buffer.getvalue(), mime_type='image/jpeg'),
                       'Identify the visible food. If uncertain or not food, say so. Return JSON with food (string), note (short string), calories, protein, carbs, fats (estimated per 100 grams, numbers or null if unknown). Do not invent a confidence percentage.'],
@@ -671,7 +671,16 @@ def gemini_food_check(filepath):
             result[field] = round(value, 1) if type(value) in (int, float) and math.isfinite(value) and 0 <= value <= (1000 if field == 'calories' else 100) else None
         return result
     except Exception as exc:
-        app.logger.warning('Gemini image analysis unavailable: type=%s code=%s', type(exc).__name__, getattr(exc, 'code', None))
+        message = str(exc).lower()
+        category = next((label for label, terms in [
+            ('quota', ('quota', '429', 'resource_exhausted')),
+            ('authentication', ('api key', 'unauthenticated', 'permission denied')),
+            ('model unavailable', ('not found', '404', 'not supported')),
+            ('network', ('timeout', 'connection', 'network')),
+            ('empty response', ('no candidates', 'no text', 'empty response')),
+            ('async runtime', ('event loop', 'asyncio', 'async context'))
+        ] if any(term in message for term in terms)), 'unclassified')
+        app.logger.warning('Gemini image analysis unavailable: type=%s code=%s category=%s', type(exc).__name__, getattr(exc, 'code', None), category)
         return {'error': 'Gemini analysis unavailable. ResNet50 result is still shown.'}
 
 @app.route('/prediction', methods=['GET', 'POST'])
