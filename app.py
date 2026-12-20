@@ -1007,6 +1007,37 @@ def ai_dietary_plan():
     # GET request - show empty form
     return render_template('ai_dietary_plan.html', ai_diet_plan=None)
 
+@app.before_request
+def restrict_portfolio_demo():
+    if os.getenv('PORTFOLIO_DEMO') == '1' and request.endpoint not in {'portfolio_demo', 'healthz'}:
+        return redirect(url_for('portfolio_demo')) if request.method == 'GET' else ('Not available in demo', 403)
+
+@app.route('/demo', methods=['GET', 'POST'])
+def portfolio_demo():
+    result = None
+    error = None
+    if request.method == 'POST':
+        try:
+            file = request.files['file']
+            with Image.open(file.stream) as image:
+                if image.format not in {'JPEG', 'PNG'} or image.width * image.height > 12000000:
+                    raise ValueError('Invalid image')
+                image = image.convert('RGB')
+                buffer = BytesIO()
+                image.save(buffer, format='JPEG')
+                buffer.seek(0)
+            classifier = NutritionAnalyzer.load_model()
+            if classifier is None:
+                return render_template('portfolio_demo.html', error='Model unavailable. Try again later.', result=None), 503
+            result = NutritionAnalyzer.predict(buffer, classifier)
+            if result:
+                result.pop('image', None)
+            else:
+                error = 'Unable to classify image.'
+        except Exception:
+            error = 'Please upload a valid JPEG or PNG image.'
+    return render_template('portfolio_demo.html', result=result, error=error)
+
 @app.route('/healthz')
 def healthz():
     return jsonify(status='ok')
