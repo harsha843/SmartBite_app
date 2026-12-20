@@ -871,6 +871,27 @@ def dietary_plan():
                          today_snack2=today_snack2,
                          today_dessert=today_dessert)
 
+def food_history():
+    if os.getenv('DATABASE_URL'):
+        conn = get_db_connection()
+        try:
+            return [row['payload'] for row in conn.execute('SELECT payload FROM food_entries WHERE user_id = ? ORDER BY id', (session['user']['id'],)).fetchall()]
+        finally:
+            conn.close()
+    return session.get('food_log', [])
+
+def add_food_entry(entry):
+    if os.getenv('DATABASE_URL'):
+        conn = get_db_connection()
+        try:
+            conn.execute('INSERT INTO food_entries (user_id, payload) VALUES (?, CAST(? AS jsonb))', (session['user']['id'], json.dumps(entry)))
+            conn.commit()
+        finally:
+            conn.close()
+    else:
+        session.setdefault('food_log', []).append(entry)
+        session.modified = True
+
 @app.route('/tracking', methods=['GET', 'POST'])
 def tracking():
     if 'user' not in session:
@@ -900,7 +921,7 @@ def tracking():
                     "fats": float(request.form.get('fats', 0)),
                     "timestamp": datetime.now().isoformat()
                 }
-                session['food_log'].append(nutrition_info)
+                add_food_entry(nutrition_info)
                 session.modified = True
                 flash('Manual entry added successfully!', 'success')
                 return redirect(url_for('tracking'))
@@ -912,13 +933,13 @@ def tracking():
         nutrition_info = get_nutrition_info(food_item, quantity)
         
         if nutrition_info:
-            session['food_log'].append(nutrition_info)
+            add_food_entry(nutrition_info)
             session.modified = True
             flash('Food item added successfully!', 'success')
         else:
             # Show manual entry form if API fails
             return render_template('tracking.html',
-                               food_log=session.get('food_log', []),
+                               food_log=food_history(),
                                totals=calculate_totals(),
                                today=datetime.now().strftime('%Y-%m-%d'),
                                show_manual_entry=True,
@@ -928,13 +949,13 @@ def tracking():
         return redirect(url_for('tracking'))
     
     return render_template('tracking.html',
-                         food_log=session.get('food_log', []),
+                         food_log=food_history(),
                          totals=calculate_totals(),
                          today=datetime.now().strftime('%Y-%m-%d'))
 
 def calculate_totals():
     today = datetime.now().date()
-    today_log = [entry for entry in session.get('food_log', []) 
+    today_log = [entry for entry in food_history() 
                 if datetime.fromisoformat(entry['timestamp']).date() == today]
     
     return {
@@ -950,7 +971,15 @@ def delete_entry(index):
         flash('Please login first', 'warning')
         return redirect(url_for('login'))
     
-    if 0 <= index < len(session['food_log']):
+    if os.getenv('DATABASE_URL'):
+        conn = get_db_connection()
+        try:
+            conn.execute('DELETE FROM food_entries WHERE user_id = ? AND id = (SELECT id FROM food_entries WHERE user_id = ? ORDER BY id OFFSET ? LIMIT 1)', (session['user']['id'], session['user']['id'], index))
+            conn.commit()
+        finally:
+            conn.close()
+        return redirect(url_for('tracking'))
+    if 0 <= index < len(session.get('food_log', [])):
         session['food_log'].pop(index)
         session.modified = True
         flash('Entry deleted successfully', 'success')
