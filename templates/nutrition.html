@@ -24,7 +24,22 @@
                 </div>
             </div>
 
-            <!-- Image and Nutrition Overview -->
+            {% if confidence < 0.5 %}
+<div class="card border-0 shadow-sm mb-4">
+ <div class="card-body">
+  <h2 class="h5 text-dark">AI prediction comparison</h2>
+  <p class="text-dark">ResNet50 confidence is below 50%. Verify the food before using nutrition estimates.</p>
+  <div class="row g-3">
+   <div class="col-md-6"><div class="border rounded p-3 h-100"><h3 class="h6 text-dark">ResNet50</h3><p class="text-dark">{{ food.replace('_',' ').title() }} · {{ "%.1f"|format(confidence*100) }}%</p><p class="text-dark mb-0">{{ nutrition.calories }} kcal · Protein {{ nutrition.protein }} g · Carbs {{ nutrition.carbs }} g · Fat {{ nutrition.fats }} g</p></div></div>
+   <div class="col-md-6"><div class="border rounded p-3 h-100"><h3 class="h6 text-dark">Gemini image analysis</h3>
+   {% if gemini and not gemini.error %}<p class="text-dark fw-bold">{{ gemini.food }}</p><p class="text-dark">{{ gemini.note }}</p><p class="text-dark">Estimated per 100 g:</p><ul class="text-dark mb-0">{% for key, label, unit in [('calories','Calories','kcal'),('protein','Protein','g'),('carbs','Carbs','g'),('fats','Fat','g')] %}<li>{{ label }}: {% if gemini[key] is not none %}{{ gemini[key] }} {{ unit }}{% else %}Unknown{% endif %}</li>{% endfor %}</ul>{% else %}<p class="text-dark">{{ gemini.error if gemini else 'Second prediction unavailable.' }}</p>{% endif %}
+   </div></div>
+  </div>
+  <p class="small text-muted mt-3 mb-0">Gemini estimates are not measured values or calibrated confidence scores. The existing calculator uses the ResNet50 result.</p>
+ </div>
+</div>
+{% endif %}
+<!-- Image and Nutrition Overview -->
             <div class="row g-4 animate__animated animate__fadeIn">
                 <!-- Food Image Card -->
                 <div class="col-lg-6">
