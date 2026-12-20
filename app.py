@@ -54,7 +54,7 @@ class GeminiAdapter:
             parts.append({'inline_data': {'mime_type': 'image/jpeg', 'data': base64.b64encode(image_bytes).decode('ascii')}})
         payload = {'contents': [{'parts': parts}]}
         if image_bytes is not None:
-            payload['generationConfig'] = {'responseMimeType': 'application/json'}
+            payload['generationConfig'] = {'responseMimeType': 'application/json', 'responseSchema': {'type': 'OBJECT', 'properties': {'food': {'type': 'STRING'}, 'note': {'type': 'STRING'}, **{k: {'type': 'NUMBER', 'nullable': True} for k in ('calories', 'protein', 'carbs', 'fats')}}, 'required': ['food', 'note', 'calories', 'protein', 'carbs', 'fats']}}
         req = urllib.request.Request(
             'https://generativelanguage.googleapis.com/v1beta/models/' + model_name + ':generateContent',
             data=json.dumps(payload).encode('utf-8'),
@@ -680,15 +680,24 @@ def gemini_food_check(filepath):
     key = os.getenv('GEMINI_API_KEY')
     if not key:
         return {'error': 'Gemini is not configured.'}
+    stage = 'image preparation'
     try:
         with Image.open(filepath) as image:
             image.thumbnail((768, 768))
             buffer = BytesIO()
             image.convert('RGB').save(buffer, format='JPEG', quality=85)
+        stage = 'API request'
         response = GeminiAdapter(key).generate_content(
             'Identify the visible food. If uncertain or not food, say so. Return JSON with food (string), note (short string), calories, protein, carbs, fats (estimated per 100 grams, numbers or null if unknown). Do not invent a confidence percentage.',
             image_bytes=buffer.getvalue())
-        data = json.loads(response.text)
+        stage = 'JSON parsing'
+        raw = response.text.strip()
+        if raw.startswith('```'):
+            raw = raw.split('\n', 1)[-1].rsplit('```', 1)[0].strip()
+        data = json.loads(raw)
+        stage = 'response validation'
+        if isinstance(data, list) and len(data) == 1:
+            data = data[0]
         if not isinstance(data, dict) or not isinstance(data.get('food'), str):
             raise ValueError('Invalid response')
         result = {'food': data['food'][:100], 'note': str(data.get('note', ''))[:180]}
@@ -706,7 +715,7 @@ def gemini_food_check(filepath):
             ('empty response', ('no candidates', 'no text', 'empty response')),
             ('async runtime', ('event loop', 'asyncio', 'async context'))
         ] if any(term in message for term in terms)), 'unclassified')
-        app.logger.warning('Gemini image analysis unavailable: type=%s code=%s category=%s', type(exc).__name__, getattr(exc, 'code', None), category)
+        app.logger.warning('Gemini image analysis unavailable: stage=%s type=%s code=%s category=%s', stage, type(exc).__name__, getattr(exc, 'code', None), category)
         return {'error': 'Gemini analysis unavailable. ResNet50 result is still shown.'}
 
 @app.route('/prediction', methods=['GET', 'POST'])
