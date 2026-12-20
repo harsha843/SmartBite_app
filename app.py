@@ -261,6 +261,19 @@ data_cat_nutrition = {
 
 # Database setup
 def get_db_connection():
+    if os.getenv('DATABASE_URL'):
+        import psycopg
+        from psycopg.rows import dict_row
+        class PostgresConnection:
+            def __init__(self):
+                self.conn = psycopg.connect(os.environ['DATABASE_URL'], row_factory=dict_row)
+            def execute(self, query, params=()):
+                return self.conn.execute(query.replace('?', '%s'), params)
+            def commit(self):
+                self.conn.commit()
+            def close(self):
+                self.conn.close()
+        return PostgresConnection()
     conn = sqlite3.connect(app.config['DATABASE'])
     conn.row_factory = sqlite3.Row
     return conn
@@ -273,6 +286,8 @@ def init_db():
     conn.close()
 
 def setup_database():
+    if os.getenv('DATABASE_URL'):
+        return
     if not os.path.exists(app.config['DATABASE']):
         with app.app_context():
             init_db()
@@ -447,6 +462,7 @@ def login():
 
 @app.route('/face_login', methods=['GET', 'POST'])
 def face_login():
+    return redirect(url_for('login'))
     if 'user' in session:
         return redirect(url_for('profile'))
         
@@ -545,10 +561,10 @@ def register():
             )
             
             # Get the new user's ID
-            user_id = conn.execute('SELECT last_insert_rowid()').fetchone()[0]
+            # Biometric enrollment is disabled pending security review.
             
             # If face data was provided, register it
-            if face_data:
+            if False and face_data:
                 try:
                     image_data = face_data.split(",")[1]
                     image_bytes = base64.b64decode(image_data)
@@ -571,7 +587,7 @@ def register():
             flash('Registration successful! Please login.', 'success')
             return redirect(url_for('login'))
         except Exception as e:
-            flash(f'Error processing registration: {str(e)}', 'danger')
+            flash('Registration failed. Check your details and try again.', 'danger')
     
     return render_template('register.html')
 
@@ -605,6 +621,7 @@ def profile():
             bmi = weight / ((height/100) ** 2)
             bmi_category, bmi_class = NutritionAnalyzer.get_bmi_category(bmi)
             
+            session.modified = True
             session['user'].update({
                 'age': age,
                 'gender': gender,
@@ -619,7 +636,7 @@ def profile():
             
             flash('Profile updated successfully!', 'success')
         except Exception as e:
-            flash(f'Error updating profile: {str(e)}', 'danger')
+            flash('Profile update failed.', 'danger')
     
     return render_template('profile.html', user=session['user'])
 
