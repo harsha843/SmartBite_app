@@ -163,6 +163,8 @@
     
 .navbar .navbar-brand,.navbar .navbar-brand .gradient-text,.navbar .nav-link{color:white!important;-webkit-text-fill-color:currentColor!important}
 @media(max-width:991.98px){.navbar-collapse{max-height:70vh;overflow-y:auto;background:#b83b39;border-radius:10px;padding:.5rem}.navbar-collapse.animate__animated{animation:none!important}}
+.navbar .nav-link.active {background:#e76f42!important;color:#fff!important;font-weight:600}
+@media(max-width:991.98px){.navbar-expand-lg .navbar-collapse.collapse:not(.show){display:none!important}.navbar-expand-lg .navbar-collapse.show{display:block!important}.navbar .nav-link{padding:.55rem .8rem!important}.navbar-collapse{max-height:55vh!important}}
 </style>
 </head>
 <body>
@@ -171,45 +173,46 @@
             <a class="navbar-brand fw-bold animate__animated animate__fadeInLeft" href="{{ url_for('index') }}">
                 <i class="bi bi-egg-fried me-2 floating"></i><span class="gradient-text">SmartBite</span>
             </a>
-            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav" aria-controls="navbarNav" aria-expanded="false" aria-label="Toggle navigation">
                 <span class="navbar-toggler-icon"></span>
             </button>
-            <div class="collapse navbar-collapse animate__animated animate__fadeInRight" id="navbarNav">
+            <div class="collapse navbar-collapse" id="navbarNav">
                 <ul class="navbar-nav ms-auto">
                     {% if 'user' in session %}
                     <li class="nav-item">
-                        <a class="nav-link hvr-underline-from-center" href="{{ url_for('profile') }}">
+                        <a class="nav-link hvr-underline-from-center{% if request.endpoint == 'profile' %} active{% endif %}" href="{{ url_for('profile') }}"{% if request.endpoint == 'profile' %} aria-current="page"{% endif %}>
                             <i class="bi bi-person me-1"></i>Profile
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link hvr-underline-from-center" href="{{ url_for('daily_calories') }}">
+                        <a class="nav-link hvr-underline-from-center{% if request.endpoint == 'daily_calories' %} active{% endif %}" href="{{ url_for('daily_calories') }}"{% if request.endpoint == 'daily_calories' %} aria-current="page"{% endif %}>
                             <i class="bi bi-fire me-1"></i>Calories
                         </a>
+                    </li>
                 
                     <li class="nav-item">
-                        <a class="nav-link hvr-underline-from-center" href="{{ url_for('ai_dietary_plan') }}">
+                        <a class="nav-link hvr-underline-from-center{% if request.endpoint == 'ai_dietary_plan' %} active{% endif %}" href="{{ url_for('ai_dietary_plan') }}"{% if request.endpoint == 'ai_dietary_plan' %} aria-current="page"{% endif %}>
                             <i class="bi bi-robot me-1"></i>AI Diet Plan
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link pulse-glow btn-3d ripple" href="{{ url_for('prediction') }}" style="background-color: var(--accent-color);">
+                        <a class="nav-link{% if request.endpoint == 'prediction' %} active{% endif %}" href="{{ url_for('prediction') }}"{% if request.endpoint == 'prediction' %} aria-current="page"{% endif %}>
                             <i class="bi bi-camera me-1"></i>Scan Food
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link hvr-underline-from-center" href="{{ url_for('tracking') }}">
+                        <a class="nav-link hvr-underline-from-center{% if request.endpoint == 'tracking' %} active{% endif %}" href="{{ url_for('tracking') }}"{% if request.endpoint == 'tracking' %} aria-current="page"{% endif %}>
                             <i class="bi bi-journal-check me-1"></i>Food Tracking
                         </a>
                     </li>
                     {% if 'result' in session %}
                     <li class="nav-item">
-                        <a class="nav-link hvr-underline-from-center" href="{{ url_for('nutrition') }}">
+                        <a class="nav-link hvr-underline-from-center{% if request.endpoint == 'nutrition' %} active{% endif %}" href="{{ url_for('nutrition') }}"{% if request.endpoint == 'nutrition' %} aria-current="page"{% endif %}>
                             <i class="bi bi-clipboard-data me-1"></i>Nutrition
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link hvr-underline-from-center" href="{{ url_for('calculator') }}">
+                        <a class="nav-link hvr-underline-from-center{% if request.endpoint == 'calculator' %} active{% endif %}" href="{{ url_for('calculator') }}"{% if request.endpoint == 'calculator' %} aria-current="page"{% endif %}>
                             <i class="bi bi-calculator me-1"></i>Calculator
                         </a>
                     </li>
@@ -221,12 +224,12 @@
                     </li>
                     {% else %}
                     <li class="nav-item">
-                        <a class="nav-link hvr-underline-from-center" href="{{ url_for('login') }}">
+                        <a class="nav-link hvr-underline-from-center{% if request.endpoint == 'login' %} active{% endif %}" href="{{ url_for('login') }}"{% if request.endpoint == 'login' %} aria-current="page"{% endif %}>
                             <i class="bi bi-box-arrow-in-right me-1"></i>Login
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link btn btn-sm btn-accent ms-2 btn-3d ripple" href="{{ url_for('register') }}">
+                        <a class="nav-link btn btn-sm btn-accent ms-2 btn-3d ripple{% if request.endpoint == 'register' %} active{% endif %}" href="{{ url_for('register') }}"{% if request.endpoint == 'register' %} aria-current="page"{% endif %}>
                             <i class="bi bi-person-plus me-1"></i>Register
                         </a>
                     </li>
@@ -381,5 +384,9 @@
             });
         });
     </script>
+<script>
+window.addEventListener('pageshow', function(){const menu=document.getElementById('navbarNav');const toggle=document.querySelector('.navbar-toggler');if(menu && window.innerWidth<992){menu.classList.remove('show');if(toggle){toggle.setAttribute('aria-expanded','false');toggle.classList.add('collapsed');}}});
+document.querySelectorAll('#navbarNav a').forEach(function(link){link.addEventListener('click',function(){const menu=document.getElementById('navbarNav');if(window.innerWidth<992 && window.bootstrap && menu){bootstrap.Collapse.getOrCreateInstance(menu,{toggle:false}).hide();}});});
+</script>
 </body>
 </html>
