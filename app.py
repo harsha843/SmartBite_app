@@ -647,6 +647,33 @@ def logout():
     flash('You have been logged out', 'info')
     return redirect(url_for('landing'))
 
+def gemini_food_check(filepath):
+    key = os.getenv('GEMINI_API_KEY')
+    if not key:
+        return {'error': 'Gemini is not configured.'}
+    try:
+        from google.genai import types
+        with Image.open(filepath) as image:
+            image.thumbnail((768, 768))
+            buffer = BytesIO()
+            image.convert('RGB').save(buffer, format='JPEG', quality=85)
+        response = genai.Client(api_key=key).models.generate_content(
+            model=os.getenv('GEMINI_MODEL', 'gemini-2.5-flash'),
+            contents=[types.Part.from_bytes(data=buffer.getvalue(), mime_type='image/jpeg'),
+                      'Identify the visible food. If uncertain or not food, say so. Return JSON with food (string), note (short string), calories, protein, carbs, fats (estimated per 100 grams, numbers or null if unknown). Do not invent a confidence percentage.'],
+            config=types.GenerateContentConfig(response_mime_type='application/json'))
+        data = json.loads(response.text)
+        if not isinstance(data, dict) or not isinstance(data.get('food'), str):
+            raise ValueError('Invalid response')
+        result = {'food': data['food'][:100], 'note': str(data.get('note', ''))[:180]}
+        for field in ('calories', 'protein', 'carbs', 'fats'):
+            value = data.get(field)
+            result[field] = round(value, 1) if type(value) in (int, float) and math.isfinite(value) and 0 <= value <= (1000 if field == 'calories' else 100) else None
+        return result
+    except Exception:
+        app.logger.warning('Gemini image analysis unavailable')
+        return {'error': 'Gemini analysis unavailable. ResNet50 result is still shown.'}
+
 @app.route('/prediction', methods=['GET', 'POST'])
 def prediction():
     if 'user' not in session:
@@ -676,6 +703,8 @@ def prediction():
                 result = NutritionAnalyzer.predict(filepath, model)
                 if result:
                     result['image'] = 'uploads/' + filename
+                    if result['confidence'] < 0.5:
+                        result['gemini'] = gemini_food_check(filepath)
                     session['result'] = result
                     flash('Analysis complete!', 'success')
                     return redirect(url_for('nutrition'))
@@ -704,7 +733,7 @@ def nutrition():
                          food=session['result']['food'],
                          confidence=session['result']['confidence'],
                          nutrition=session['result']['nutrition'],
-                         image=session['result']['image'])
+                         image=session['result']['image'], gemini=session['result'].get('gemini'))
 
 @app.route('/calculator')
 def calculator():
