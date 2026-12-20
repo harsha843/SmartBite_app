@@ -14,7 +14,7 @@ from torchvision import transforms, models
 from PIL import Image
 from dotenv import load_dotenv
 import cv2
-import google.generativeai as genai
+from google import genai
 import json
 import numpy as np
 import base64
@@ -38,13 +38,14 @@ app.config['DATABASE'] = os.getenv('DATABASE_PATH', 'nutrition_app.db')
 # Ensure upload folder exists
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
-# Configure Gemini
-try:
-    genai.configure(api_key=os.getenv('GEMINI_API_KEY'))
-    model = genai.GenerativeModel('gemini-2.0-flash')  # Updated model name
-except Exception as e:
-    print(f"Error initializing Gemini: {str(e)}")
-    model = None
+# Configure Gemini using the current SDK
+class GeminiAdapter:
+    def __init__(self, key):
+        self.client = genai.Client(api_key=key)
+    def generate_content(self, prompt):
+        return self.client.models.generate_content(model=os.getenv('GEMINI_MODEL', 'gemini-2.5-flash'), contents=prompt)
+
+model = GeminiAdapter(os.environ['GEMINI_API_KEY']) if os.getenv('GEMINI_API_KEY') else None
 
 @app.template_filter('format_time')
 def format_time(timestamp):
