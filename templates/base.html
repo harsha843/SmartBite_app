@@ -160,13 +160,16 @@
         /* Rest of your existing styles remain the same */
         /* ... */
         
-    </style>
+    
+.navbar .navbar-brand,.navbar .navbar-brand .gradient-text,.navbar .nav-link{color:white!important;-webkit-text-fill-color:currentColor!important}
+@media(max-width:991.98px){.navbar-collapse{max-height:70vh;overflow-y:auto;background:#b83b39;border-radius:10px;padding:.5rem}.navbar-collapse.animate__animated{animation:none!important}}
+</style>
 </head>
 <body>
     <nav class="navbar navbar-expand-lg navbar-dark sticky-top">
         <div class="container">
             <a class="navbar-brand fw-bold animate__animated animate__fadeInLeft" href="{{ url_for('index') }}">
-                <i class="bi bi-egg-fried me-2 floating"></i><span class="gradient-text">NutriVision</span>
+                <i class="bi bi-egg-fried me-2 floating"></i><span class="gradient-text">SmartBite</span>
             </a>
             <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
                 <span class="navbar-toggler-icon"></span>
@@ -283,7 +286,7 @@
     <footer class="mt-5">
         <div class="container text-center">
             <div class="mb-4">
-                <h4 class="text-gradient floating">NutriVision</h4>
+                <h4 class="text-gradient floating">SmartBite</h4>
                 <p class="mb-0">Your smart nutrition companion</p>
             </div>
             <p class="mb-4">Nutrition values are approximate per 100g serving</p>
@@ -293,7 +296,7 @@
                 <a href="#" class="social-icon hvr-float"><i class="bi bi-instagram"></i></a>
                 <a href="#" class="social-icon hvr-float"><i class="bi bi-envelope"></i></a>
             </div>
-            <p class="mt-3 mb-0 small">© 2023 NutriVision. All rights reserved.</p>
+            <p class="mt-3 mb-0 small">© 2023 SmartBite. All rights reserved.</p>
         </div>
     </footer>
 
