@@ -1,4 +1,6 @@
 import os
+from functools import lru_cache
+from uuid import uuid4
 import math
 import random 
 import sqlite3
@@ -24,7 +26,10 @@ from food_data import food_categories, nutrition_data, get_foods_by_category, ge
 load_dotenv()
 
 app = Flask(__name__)
-app.secret_key = os.environ.get('SECRET_KEY') or os.urandom(24).hex()
+app.secret_key = os.environ.get('SECRET_KEY') or os.urandom(32).hex()
+if os.getenv('APP_ENV') == 'production' and not os.getenv('SECRET_KEY'):
+    raise RuntimeError('SECRET_KEY is required in production')
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax', SESSION_COOKIE_SECURE=os.getenv('APP_ENV') == 'production')
 app.config['UPLOAD_FOLDER'] = 'static/uploads'
 app.config['ALLOWED_EXTENSIONS'] = {'png', 'jpg', 'jpeg'}
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max upload size
@@ -327,9 +332,10 @@ class NutritionAnalyzer:
             return "Obese", "bg-danger"
 
     @staticmethod
+    @lru_cache(maxsize=1)
     def load_model():
         try:
-            model = models.resnet50(pretrained=False)
+            model = models.resnet50(weights=None)
             num_ftrs = model.fc.in_features
             model.fc = nn.Sequential(
                 nn.Linear(num_ftrs, 512),
@@ -337,7 +343,7 @@ class NutritionAnalyzer:
                 nn.Dropout(0.5),
                 nn.Linear(512, len(data_cat_nutrition)))
             
-            checkpoint = torch.load('resnet50_finetuned_model.pth', map_location=torch.device('cpu'))
+            checkpoint = torch.load('resnet50_finetuned_model.pth', map_location=torch.device('cpu'), weights_only=True)
             model.load_state_dict(checkpoint.get('state_dict', checkpoint))
             model.eval()
             return model
@@ -352,14 +358,14 @@ class NutritionAnalyzer:
             transforms.ToTensor(),
             transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
         ])
-        image = Image.open(image_path)
-        return transform(image).unsqueeze(0)
+        with Image.open(image_path) as image:
+            return transform(image.convert('RGB')).unsqueeze(0)
 
     @staticmethod
     def predict(image_path, model):
         try:
             img_tensor = NutritionAnalyzer.preprocess_image(image_path)
-            with torch.no_grad():
+            with torch.inference_mode():
                 outputs = model(img_tensor)
                 probabilities = torch.nn.functional.softmax(outputs, dim=1)
                 top_prob, top_cat = torch.max(probabilities, 1)
@@ -622,10 +628,11 @@ def prediction():
         flash('Please login first', 'warning')
         return redirect(url_for('login'))
     
-    model = NutritionAnalyzer.load_model()
-    if not model:
-        flash('Failed to load the model. Please try again later.', 'danger')
-        return redirect(url_for('prediction'))
+    if request.method == 'POST':
+        model = NutritionAnalyzer.load_model()
+        if model is None:
+            flash('Failed to load the model. Please try again later.', 'danger')
+            return render_template('prediction.html'), 503
     
     if request.method == 'POST' and 'file' in request.files:
         file = request.files['file']
@@ -634,54 +641,25 @@ def prediction():
             return redirect(url_for('prediction'))
         
         if file and NutritionAnalyzer.allowed_file(file.filename):
-            filename = secure_filename(file.filename)
+            filename = uuid4().hex + '.jpg'
             filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-            
-            # Debug: Print upload details
-            print(f"\nDEBUG UPLOAD DETAILS:")
-            print(f"Original filename: {file.filename}")
-            print(f"Secure filename: {filename}")
-            print(f"Full filepath: {filepath}")
-            print(f"File content type: {file.content_type}")
-            print(f"File size: {len(file.read())} bytes")
-            file.seek(0)  # Reset file pointer after reading
-            
-            # Ensure directory exists
-            os.makedirs(os.path.dirname(filepath), exist_ok=True)
-            
-            # Save file and verify
             try:
-                file.save(filepath)
-                print("DEBUG: File saved successfully")
-                
-                # Verify file exists
-                if os.path.exists(filepath):
-                    print("DEBUG: File verification passed - exists on disk")
-                    print(f"DEBUG: File size on disk: {os.path.getsize(filepath)} bytes")
-                else:
-                    print("DEBUG ERROR: File save failed - not found on disk")
-                    flash('Failed to save image file', 'danger')
-                    return redirect(url_for('prediction'))
-                
+                with Image.open(file.stream) as image:
+                    if image.format not in {'JPEG', 'PNG'} or image.width * image.height > 20000000:
+                        raise ValueError('Unsupported image')
+                    image.convert('RGB').save(filepath, 'JPEG')
                 result = NutritionAnalyzer.predict(filepath, model)
                 if result:
-                    print("DEBUG PREDICTION RESULT:")
-                    print(f"Food: {result['food']}")
-                    print(f"Confidence: {result['confidence']}")
-                    print(f"Image path in result: {result['image']}")
-                    
-                    # Store relative path for the template
-                    result['image'] = os.path.join('uploads', filename).replace('\\', '/')
+                    result['image'] = 'uploads/' + filename
                     session['result'] = result
-                    print(f"Session result: {session['result']}")
                     flash('Analysis complete!', 'success')
                     return redirect(url_for('nutrition'))
-                else:
-                    print("DEBUG ERROR: Prediction failed")
-                    flash('Failed to analyze image', 'danger')
-            except Exception as e:
-                print(f"DEBUG ERROR: Exception during file save: {str(e)}")
-                flash(f'Error processing image: {str(e)}', 'danger')
+                flash('Failed to analyze image', 'danger')
+            except Exception:
+                app.logger.warning('Image processing failed')
+                flash('Invalid or unsupported image', 'danger')
+            if os.path.exists(filepath):
+                os.remove(filepath)
         else:
             flash('Invalid file format. Allowed formats: png, jpg, jpeg', 'danger')
     
@@ -697,7 +675,6 @@ def nutrition():
         flash('Please analyze a food image first', 'warning')
         return redirect(url_for('prediction'))
     
-    print(f"Rendering nutrition page with session result: {session['result']}")
     return render_template('nutrition.html', 
                          food=session['result']['food'],
                          confidence=session['result']['confidence'],
@@ -958,6 +935,8 @@ def delete_entry(index):
 
 @app.route('/ai-dietary-plan', methods=['GET', 'POST'])
 def ai_dietary_plan():
+    if 'user' not in session:
+        return redirect(url_for('login'))
     if request.method == 'POST':
         try:
             # Get and validate form data
@@ -1015,7 +994,7 @@ def ai_dietary_plan():
             
         except Exception as e:
             app.logger.error(f"Error generating plan: {str(e)}")
-            flash(f'Error: {str(e)}', 'danger')
+            flash('Unable to generate plan. Please try again.', 'danger')
             return redirect(url_for('ai_dietary_plan'))
     
     # GET request - show empty form
@@ -1023,4 +1002,4 @@ def ai_dietary_plan():
 
 if __name__ == '__main__':
     setup_database()
-    app.run(host='0.0.0.0', port=5000, debug=True)
+    app.run(host='0.0.0.0', port=5000, debug=False)
