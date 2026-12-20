@@ -14,7 +14,6 @@ from torchvision import transforms, models
 from PIL import Image
 from dotenv import load_dotenv
 import cv2
-from google import genai
 import json
 import numpy as np
 import base64
@@ -41,9 +40,39 @@ os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 # Configure Gemini using the current SDK
 class GeminiAdapter:
     def __init__(self, key):
-        self.client = genai.Client(api_key=key)
-    def generate_content(self, prompt):
-        return self.client.models.generate_content(model=os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite'), contents=prompt)
+        self.key = key
+    def generate_content(self, prompt, image_bytes=None):
+        import urllib.request
+        import urllib.error
+        from types import SimpleNamespace
+        import re
+        model_name = os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite')
+        if not re.fullmatch(r'[a-zA-Z0-9._-]+', model_name):
+            raise ValueError('Invalid model configuration')
+        parts = [{'text': prompt}]
+        if image_bytes is not None:
+            parts.append({'inline_data': {'mime_type': 'image/jpeg', 'data': base64.b64encode(image_bytes).decode('ascii')}})
+        payload = {'contents': [{'parts': parts}]}
+        if image_bytes is not None:
+            payload['generationConfig'] = {'responseMimeType': 'application/json'}
+        req = urllib.request.Request(
+            'https://generativelanguage.googleapis.com/v1beta/models/' + model_name + ':generateContent',
+            data=json.dumps(payload).encode('utf-8'),
+            headers={'Content-Type': 'application/json', 'x-goog-api-key': self.key},
+            method='POST')
+        try:
+            with urllib.request.urlopen(req, timeout=30) as response:
+                data = json.load(response)
+        except urllib.error.HTTPError as exc:
+            app.logger.warning('Gemini REST HTTP status=%s', exc.code)
+            raise RuntimeError('Gemini HTTP status ' + str(exc.code)) from None
+        candidates = data.get('candidates') or []
+        if not candidates:
+            raise RuntimeError('Gemini empty response')
+        text = ''.join(p.get('text', '') for p in candidates[0].get('content', {}).get('parts', []) if not p.get('thought'))
+        if not text:
+            raise RuntimeError('Gemini no text')
+        return SimpleNamespace(text=text)
 
 model = GeminiAdapter(os.environ['GEMINI_API_KEY']) if os.getenv('GEMINI_API_KEY') else None
 
@@ -652,16 +681,13 @@ def gemini_food_check(filepath):
     if not key:
         return {'error': 'Gemini is not configured.'}
     try:
-        from google.genai import types
         with Image.open(filepath) as image:
             image.thumbnail((768, 768))
             buffer = BytesIO()
             image.convert('RGB').save(buffer, format='JPEG', quality=85)
-        response = genai.Client(api_key=key, http_options=types.HttpOptions(api_version='v1beta', timeout=30000)).models.generate_content(
-            model=os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
-            contents=[types.Part.from_bytes(data=buffer.getvalue(), mime_type='image/jpeg'),
-                      'Identify the visible food. If uncertain or not food, say so. Return JSON with food (string), note (short string), calories, protein, carbs, fats (estimated per 100 grams, numbers or null if unknown). Do not invent a confidence percentage.'],
-            config=types.GenerateContentConfig(response_mime_type='application/json'))
+        response = GeminiAdapter(key).generate_content(
+            'Identify the visible food. If uncertain or not food, say so. Return JSON with food (string), note (short string), calories, protein, carbs, fats (estimated per 100 grams, numbers or null if unknown). Do not invent a confidence percentage.',
+            image_bytes=buffer.getvalue())
         data = json.loads(response.text)
         if not isinstance(data, dict) or not isinstance(data.get('food'), str):
             raise ValueError('Invalid response')
