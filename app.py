@@ -1,4 +1,6 @@
 import os
+from functools import lru_cache
+from uuid import uuid4
 import math
 import random 
 import sqlite3
@@ -6,15 +8,9 @@ from datetime import datetime
 from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash, check_password_hash
-import torch
-from torch import nn
-from torchvision import transforms, models
 from PIL import Image
 from dotenv import load_dotenv
-import cv2
-import google.generativeai as genai
 import json
-import numpy as np
 import base64
 from io import BytesIO
 # app.py
@@ -24,22 +20,56 @@ from food_data import food_categories, nutrition_data, get_foods_by_category, ge
 load_dotenv()
 
 app = Flask(__name__)
-app.secret_key = os.environ.get('SECRET_KEY') or os.urandom(24).hex()
+app.secret_key = os.environ.get('SECRET_KEY') or os.urandom(32).hex()
+if os.getenv('APP_ENV') == 'production' and not os.getenv('SECRET_KEY'):
+    raise RuntimeError('SECRET_KEY is required in production')
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax', SESSION_COOKIE_SECURE=os.getenv('APP_ENV') == 'production')
 app.config['UPLOAD_FOLDER'] = 'static/uploads'
 app.config['ALLOWED_EXTENSIONS'] = {'png', 'jpg', 'jpeg'}
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max upload size
-app.config['DATABASE'] = 'nutrition_app.db'
+app.config['DATABASE'] = os.getenv('DATABASE_PATH', 'nutrition_app.db')
 
 # Ensure upload folder exists
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
-# Configure Gemini
-try:
-    genai.configure(api_key=os.getenv('GEMINI_API_KEY'))
-    model = genai.GenerativeModel('gemini-2.0-flash')  # Updated model name
-except Exception as e:
-    print(f"Error initializing Gemini: {str(e)}")
-    model = None
+# Configure Gemini using the current SDK
+class GeminiAdapter:
+    def __init__(self, key):
+        self.key = key
+    def generate_content(self, prompt, image_bytes=None):
+        import urllib.request
+        import urllib.error
+        from types import SimpleNamespace
+        import re
+        model_name = os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite')
+        if not re.fullmatch(r'[a-zA-Z0-9._-]+', model_name):
+            raise ValueError('Invalid model configuration')
+        parts = [{'text': prompt}]
+        if image_bytes is not None:
+            parts.append({'inline_data': {'mime_type': 'image/jpeg', 'data': base64.b64encode(image_bytes).decode('ascii')}})
+        payload = {'contents': [{'parts': parts}]}
+        if image_bytes is not None:
+            payload['generationConfig'] = {'responseMimeType': 'application/json', 'responseSchema': {'type': 'OBJECT', 'properties': {'food': {'type': 'STRING'}, 'note': {'type': 'STRING'}, **{k: {'type': 'NUMBER', 'nullable': True} for k in ('calories', 'protein', 'carbs', 'fats')}}, 'required': ['food', 'note', 'calories', 'protein', 'carbs', 'fats']}}
+        req = urllib.request.Request(
+            'https://generativelanguage.googleapis.com/v1beta/models/' + model_name + ':generateContent',
+            data=json.dumps(payload).encode('utf-8'),
+            headers={'Content-Type': 'application/json', 'x-goog-api-key': self.key},
+            method='POST')
+        try:
+            with urllib.request.urlopen(req, timeout=30) as response:
+                data = json.load(response)
+        except urllib.error.HTTPError as exc:
+            app.logger.warning('Gemini REST HTTP status=%s', exc.code)
+            raise RuntimeError('Gemini HTTP status ' + str(exc.code)) from None
+        candidates = data.get('candidates') or []
+        if not candidates:
+            raise RuntimeError('Gemini empty response')
+        text = ''.join(p.get('text', '') for p in candidates[0].get('content', {}).get('parts', []) if not p.get('thought'))
+        if not text:
+            raise RuntimeError('Gemini no text')
+        return SimpleNamespace(text=text)
+
+model = GeminiAdapter(os.environ['GEMINI_API_KEY']) if os.getenv('GEMINI_API_KEY') else None
 
 @app.template_filter('format_time')
 def format_time(timestamp):
@@ -256,6 +286,19 @@ data_cat_nutrition = {
 
 # Database setup
 def get_db_connection():
+    if os.getenv('DATABASE_URL'):
+        import psycopg
+        from psycopg.rows import dict_row
+        class PostgresConnection:
+            def __init__(self):
+                self.conn = psycopg.connect(os.environ['DATABASE_URL'], row_factory=dict_row)
+            def execute(self, query, params=()):
+                return self.conn.execute(query.replace('?', '%s'), params)
+            def commit(self):
+                self.conn.commit()
+            def close(self):
+                self.conn.close()
+        return PostgresConnection()
     conn = sqlite3.connect(app.config['DATABASE'])
     conn.row_factory = sqlite3.Row
     return conn
@@ -268,6 +311,8 @@ def init_db():
     conn.close()
 
 def setup_database():
+    if os.getenv('DATABASE_URL'):
+        return
     if not os.path.exists(app.config['DATABASE']):
         with app.app_context():
             init_db()
@@ -329,7 +374,20 @@ class NutritionAnalyzer:
     @staticmethod
     def load_model():
         try:
-            model = models.resnet50(pretrained=False)
+            return NutritionAnalyzer._load_model_cached()
+        except Exception:
+            app.logger.exception('Model initialization failed')
+            return None
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _load_model_cached():
+        import torch
+        from torch import nn
+        from torchvision import models
+        torch.set_num_threads(1)
+        try:
+            model = models.resnet50(weights=None)
             num_ftrs = model.fc.in_features
             model.fc = nn.Sequential(
                 nn.Linear(num_ftrs, 512),
@@ -337,29 +395,31 @@ class NutritionAnalyzer:
                 nn.Dropout(0.5),
                 nn.Linear(512, len(data_cat_nutrition)))
             
-            checkpoint = torch.load('resnet50_finetuned_model.pth', map_location=torch.device('cpu'))
-            model.load_state_dict(checkpoint.get('state_dict', checkpoint))
+            checkpoint = torch.load('resnet50_finetuned_model.pth', map_location=torch.device('cpu'), weights_only=True, mmap=True)
+            model.load_state_dict(checkpoint.get('state_dict', checkpoint), assign=True)
+            del checkpoint
             model.eval()
             return model
         except Exception as e:
-            print(f"Model loading failed: {str(e)}")
-            return None
+            raise
 
     @staticmethod
     def preprocess_image(image_path):
+        from torchvision import transforms
         transform = transforms.Compose([
             transforms.Resize((224, 224)),
             transforms.ToTensor(),
             transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
         ])
-        image = Image.open(image_path)
-        return transform(image).unsqueeze(0)
+        with Image.open(image_path) as image:
+            return transform(image.convert('RGB')).unsqueeze(0)
 
     @staticmethod
     def predict(image_path, model):
+        import torch
         try:
             img_tensor = NutritionAnalyzer.preprocess_image(image_path)
-            with torch.no_grad():
+            with torch.inference_mode():
                 outputs = model(img_tensor)
                 probabilities = torch.nn.functional.softmax(outputs, dim=1)
                 top_prob, top_cat = torch.max(probabilities, 1)
@@ -434,6 +494,7 @@ def login():
 
 @app.route('/face_login', methods=['GET', 'POST'])
 def face_login():
+    return redirect(url_for('login'))
     if 'user' in session:
         return redirect(url_for('profile'))
         
@@ -443,6 +504,8 @@ def face_login():
             image_data = request.form.get('image').split(",")[1]
             image_bytes = base64.b64decode(image_data)
             image = Image.open(BytesIO(image_bytes))
+            import cv2
+            import numpy as np
             image = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
             
             # Find all face locations and encodings in the current frame
@@ -532,14 +595,16 @@ def register():
             )
             
             # Get the new user's ID
-            user_id = conn.execute('SELECT last_insert_rowid()').fetchone()[0]
+            # Biometric enrollment is disabled pending security review.
             
             # If face data was provided, register it
-            if face_data:
+            if False and face_data:
                 try:
                     image_data = face_data.split(",")[1]
                     image_bytes = base64.b64decode(image_data)
                     image = Image.open(BytesIO(image_bytes))
+                    import cv2
+                    import numpy as np
                     image = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
                     
                     # Find face encodings
@@ -558,7 +623,7 @@ def register():
             flash('Registration successful! Please login.', 'success')
             return redirect(url_for('login'))
         except Exception as e:
-            flash(f'Error processing registration: {str(e)}', 'danger')
+            flash('Registration failed. Check your details and try again.', 'danger')
     
     return render_template('register.html')
 
@@ -592,6 +657,7 @@ def profile():
             bmi = weight / ((height/100) ** 2)
             bmi_category, bmi_class = NutritionAnalyzer.get_bmi_category(bmi)
             
+            session.modified = True
             session['user'].update({
                 'age': age,
                 'gender': gender,
@@ -606,7 +672,7 @@ def profile():
             
             flash('Profile updated successfully!', 'success')
         except Exception as e:
-            flash(f'Error updating profile: {str(e)}', 'danger')
+            flash('Profile update failed.', 'danger')
     
     return render_template('profile.html', user=session['user'])
 
@@ -616,16 +682,59 @@ def logout():
     flash('You have been logged out', 'info')
     return redirect(url_for('landing'))
 
+def gemini_food_check(filepath):
+    key = os.getenv('GEMINI_API_KEY')
+    if not key:
+        return {'error': 'Gemini is not configured.'}
+    stage = 'image preparation'
+    try:
+        with Image.open(filepath) as image:
+            image.thumbnail((768, 768))
+            buffer = BytesIO()
+            image.convert('RGB').save(buffer, format='JPEG', quality=85)
+        stage = 'API request'
+        response = GeminiAdapter(key).generate_content(
+            'Identify the visible food. If uncertain or not food, say so. Return JSON with food (string), note (short string), calories, protein, carbs, fats (estimated per 100 grams, numbers or null if unknown). Do not invent a confidence percentage.',
+            image_bytes=buffer.getvalue())
+        stage = 'JSON parsing'
+        raw = response.text.strip()
+        if raw.startswith('```'):
+            raw = raw.split('\n', 1)[-1].rsplit('```', 1)[0].strip()
+        data = json.loads(raw)
+        stage = 'response validation'
+        if isinstance(data, list) and len(data) == 1:
+            data = data[0]
+        if not isinstance(data, dict) or not isinstance(data.get('food'), str):
+            raise ValueError('Invalid response')
+        result = {'food': data['food'][:100], 'note': str(data.get('note', ''))[:180]}
+        for field in ('calories', 'protein', 'carbs', 'fats'):
+            value = data.get(field)
+            result[field] = round(value, 1) if type(value) in (int, float) and math.isfinite(value) and 0 <= value <= (1000 if field == 'calories' else 100) else None
+        return result
+    except Exception as exc:
+        message = str(exc).lower()
+        category = next((label for label, terms in [
+            ('quota', ('quota', '429', 'resource_exhausted')),
+            ('authentication', ('api key', 'unauthenticated', 'permission denied')),
+            ('model unavailable', ('not found', '404', 'not supported')),
+            ('network', ('timeout', 'connection', 'network')),
+            ('empty response', ('no candidates', 'no text', 'empty response')),
+            ('async runtime', ('event loop', 'asyncio', 'async context'))
+        ] if any(term in message for term in terms)), 'unclassified')
+        app.logger.warning('Gemini image analysis unavailable: stage=%s type=%s code=%s category=%s', stage, type(exc).__name__, getattr(exc, 'code', None), category)
+        return {'error': 'Gemini analysis unavailable. ResNet50 result is still shown.'}
+
 @app.route('/prediction', methods=['GET', 'POST'])
 def prediction():
     if 'user' not in session:
         flash('Please login first', 'warning')
         return redirect(url_for('login'))
     
-    model = NutritionAnalyzer.load_model()
-    if not model:
-        flash('Failed to load the model. Please try again later.', 'danger')
-        return redirect(url_for('prediction'))
+    if request.method == 'POST':
+        model = NutritionAnalyzer.load_model()
+        if model is None:
+            flash('Failed to load the model. Please try again later.', 'danger')
+            return render_template('prediction.html'), 503
     
     if request.method == 'POST' and 'file' in request.files:
         file = request.files['file']
@@ -634,54 +743,27 @@ def prediction():
             return redirect(url_for('prediction'))
         
         if file and NutritionAnalyzer.allowed_file(file.filename):
-            filename = secure_filename(file.filename)
+            filename = uuid4().hex + '.jpg'
             filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-            
-            # Debug: Print upload details
-            print(f"\nDEBUG UPLOAD DETAILS:")
-            print(f"Original filename: {file.filename}")
-            print(f"Secure filename: {filename}")
-            print(f"Full filepath: {filepath}")
-            print(f"File content type: {file.content_type}")
-            print(f"File size: {len(file.read())} bytes")
-            file.seek(0)  # Reset file pointer after reading
-            
-            # Ensure directory exists
-            os.makedirs(os.path.dirname(filepath), exist_ok=True)
-            
-            # Save file and verify
             try:
-                file.save(filepath)
-                print("DEBUG: File saved successfully")
-                
-                # Verify file exists
-                if os.path.exists(filepath):
-                    print("DEBUG: File verification passed - exists on disk")
-                    print(f"DEBUG: File size on disk: {os.path.getsize(filepath)} bytes")
-                else:
-                    print("DEBUG ERROR: File save failed - not found on disk")
-                    flash('Failed to save image file', 'danger')
-                    return redirect(url_for('prediction'))
-                
+                with Image.open(file.stream) as image:
+                    if image.format not in {'JPEG', 'PNG'} or image.width * image.height > 20000000:
+                        raise ValueError('Unsupported image')
+                    image.convert('RGB').save(filepath, 'JPEG')
                 result = NutritionAnalyzer.predict(filepath, model)
                 if result:
-                    print("DEBUG PREDICTION RESULT:")
-                    print(f"Food: {result['food']}")
-                    print(f"Confidence: {result['confidence']}")
-                    print(f"Image path in result: {result['image']}")
-                    
-                    # Store relative path for the template
-                    result['image'] = os.path.join('uploads', filename).replace('\\', '/')
+                    result['image'] = 'uploads/' + filename
+                    if result['confidence'] < 0.5:
+                        result['gemini'] = gemini_food_check(filepath)
                     session['result'] = result
-                    print(f"Session result: {session['result']}")
                     flash('Analysis complete!', 'success')
                     return redirect(url_for('nutrition'))
-                else:
-                    print("DEBUG ERROR: Prediction failed")
-                    flash('Failed to analyze image', 'danger')
-            except Exception as e:
-                print(f"DEBUG ERROR: Exception during file save: {str(e)}")
-                flash(f'Error processing image: {str(e)}', 'danger')
+                flash('Failed to analyze image', 'danger')
+            except Exception:
+                app.logger.warning('Image processing failed')
+                flash('Invalid or unsupported image', 'danger')
+            if os.path.exists(filepath):
+                os.remove(filepath)
         else:
             flash('Invalid file format. Allowed formats: png, jpg, jpeg', 'danger')
     
@@ -697,12 +779,11 @@ def nutrition():
         flash('Please analyze a food image first', 'warning')
         return redirect(url_for('prediction'))
     
-    print(f"Rendering nutrition page with session result: {session['result']}")
     return render_template('nutrition.html', 
                          food=session['result']['food'],
                          confidence=session['result']['confidence'],
                          nutrition=session['result']['nutrition'],
-                         image=session['result']['image'])
+                         image=session['result']['image'], gemini=session['result'].get('gemini'))
 
 @app.route('/calculator')
 def calculator():
@@ -870,6 +951,27 @@ def dietary_plan():
                          today_snack2=today_snack2,
                          today_dessert=today_dessert)
 
+def food_history():
+    if os.getenv('DATABASE_URL'):
+        conn = get_db_connection()
+        try:
+            return [row['payload'] for row in conn.execute('SELECT payload FROM food_entries WHERE user_id = ? ORDER BY id', (session['user']['id'],)).fetchall()]
+        finally:
+            conn.close()
+    return session.get('food_log', [])
+
+def add_food_entry(entry):
+    if os.getenv('DATABASE_URL'):
+        conn = get_db_connection()
+        try:
+            conn.execute('INSERT INTO food_entries (user_id, payload) VALUES (?, CAST(? AS jsonb))', (session['user']['id'], json.dumps(entry)))
+            conn.commit()
+        finally:
+            conn.close()
+    else:
+        session.setdefault('food_log', []).append(entry)
+        session.modified = True
+
 @app.route('/tracking', methods=['GET', 'POST'])
 def tracking():
     if 'user' not in session:
@@ -899,7 +1001,7 @@ def tracking():
                     "fats": float(request.form.get('fats', 0)),
                     "timestamp": datetime.now().isoformat()
                 }
-                session['food_log'].append(nutrition_info)
+                add_food_entry(nutrition_info)
                 session.modified = True
                 flash('Manual entry added successfully!', 'success')
                 return redirect(url_for('tracking'))
@@ -911,13 +1013,13 @@ def tracking():
         nutrition_info = get_nutrition_info(food_item, quantity)
         
         if nutrition_info:
-            session['food_log'].append(nutrition_info)
+            add_food_entry(nutrition_info)
             session.modified = True
             flash('Food item added successfully!', 'success')
         else:
             # Show manual entry form if API fails
             return render_template('tracking.html',
-                               food_log=session.get('food_log', []),
+                               food_log=food_history(),
                                totals=calculate_totals(),
                                today=datetime.now().strftime('%Y-%m-%d'),
                                show_manual_entry=True,
@@ -927,13 +1029,13 @@ def tracking():
         return redirect(url_for('tracking'))
     
     return render_template('tracking.html',
-                         food_log=session.get('food_log', []),
+                         food_log=food_history(),
                          totals=calculate_totals(),
                          today=datetime.now().strftime('%Y-%m-%d'))
 
 def calculate_totals():
     today = datetime.now().date()
-    today_log = [entry for entry in session.get('food_log', []) 
+    today_log = [entry for entry in food_history() 
                 if datetime.fromisoformat(entry['timestamp']).date() == today]
     
     return {
@@ -949,7 +1051,15 @@ def delete_entry(index):
         flash('Please login first', 'warning')
         return redirect(url_for('login'))
     
-    if 0 <= index < len(session['food_log']):
+    if os.getenv('DATABASE_URL'):
+        conn = get_db_connection()
+        try:
+            conn.execute('DELETE FROM food_entries WHERE user_id = ? AND id = (SELECT id FROM food_entries WHERE user_id = ? ORDER BY id OFFSET ? LIMIT 1)', (session['user']['id'], session['user']['id'], index))
+            conn.commit()
+        finally:
+            conn.close()
+        return redirect(url_for('tracking'))
+    if 0 <= index < len(session.get('food_log', [])):
         session['food_log'].pop(index)
         session.modified = True
         flash('Entry deleted successfully', 'success')
@@ -958,6 +1068,8 @@ def delete_entry(index):
 
 @app.route('/ai-dietary-plan', methods=['GET', 'POST'])
 def ai_dietary_plan():
+    if 'user' not in session:
+        return redirect(url_for('login'))
     if request.method == 'POST':
         try:
             # Get and validate form data
@@ -1015,12 +1127,47 @@ def ai_dietary_plan():
             
         except Exception as e:
             app.logger.error(f"Error generating plan: {str(e)}")
-            flash(f'Error: {str(e)}', 'danger')
+            flash('Unable to generate plan. Please try again.', 'danger')
             return redirect(url_for('ai_dietary_plan'))
     
     # GET request - show empty form
     return render_template('ai_dietary_plan.html', ai_diet_plan=None)
 
+@app.before_request
+def restrict_portfolio_demo():
+    if os.getenv('PORTFOLIO_DEMO') == '1' and request.endpoint not in {'portfolio_demo', 'healthz'}:
+        return redirect(url_for('portfolio_demo')) if request.method == 'GET' else ('Not available in demo', 403)
+
+@app.route('/demo', methods=['GET', 'POST'])
+def portfolio_demo():
+    result = None
+    error = None
+    if request.method == 'POST':
+        try:
+            file = request.files['file']
+            with Image.open(file.stream) as image:
+                if image.format not in {'JPEG', 'PNG'} or image.width * image.height > 12000000:
+                    raise ValueError('Invalid image')
+                image = image.convert('RGB')
+                buffer = BytesIO()
+                image.save(buffer, format='JPEG')
+                buffer.seek(0)
+            classifier = NutritionAnalyzer.load_model()
+            if classifier is None:
+                return render_template('portfolio_demo.html', error='Model unavailable. Try again later.', result=None), 503
+            result = NutritionAnalyzer.predict(buffer, classifier)
+            if result:
+                result.pop('image', None)
+            else:
+                error = 'Unable to classify image.'
+        except Exception:
+            error = 'Please upload a valid JPEG or PNG image.'
+    return render_template('portfolio_demo.html', result=result, error=error)
+
+@app.route('/healthz')
+def healthz():
+    return jsonify(status='ok')
+
 if __name__ == '__main__':
     setup_database()
-    app.run(host='0.0.0.0', port=5000, debug=True)
+    app.run(host='0.0.0.0', port=5000, debug=False)

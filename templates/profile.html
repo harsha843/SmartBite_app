@@ -72,7 +72,7 @@
                                             <path fill="currentColor" d="M7,2H17V4H16V18.17L17,17.17V20H7V19L8,18V4H7V2M13,4V10H15V4H13M9,4V16H11V4H9M7,17L9,19V20H15V19L17,17H7Z"/>
                                         </svg>
                                     </div>
-                                    <input type="number" class="form-control" id="height" name="height" min="100" max="250" value="{{ user.height }}" required>
+                                    <input type="number" class="form-control" id="height" name="height" step="0.1" min="100" max="250" value="{{ user.height }}" required>
                                     <label for="height">Height (cm)</label>
                                     <div class="input-underline"></div>
                                 </div>
@@ -86,7 +86,7 @@
                                             <path fill="currentColor" d="M12,3A4,4 0 0,1 16,7C16,7.73 15.81,8.41 15.46,9H18C18.95,9 19.75,9.67 19.95,10.56C21.96,18.57 22,18.78 22,19A2,2 0 0,1 20,21H4A2,2 0 0,1 2,19C2,18.78 2.04,18.57 4.05,10.56C4.25,9.67 5.05,9 6,9H8.54C8.19,8.41 8,7.73 8,7A4,4 0 0,1 12,3M12,5A2,2 0 0,0 10,7A2,2 0 0,0 12,9A2,2 0 0,0 14,7A2,2 0 0,0 12,5Z"/>
                                         </svg>
                                     </div>
-                                    <input type="number" class="form-control" id="weight" name="weight" min="30" max="300" value="{{ user.weight }}" required>
+                                    <input type="number" class="form-control" id="weight" name="weight" step="0.1" min="30" max="300" value="{{ user.weight }}" required>
                                     <label for="weight">Weight (kg)</label>
                                     <div class="input-underline"></div>
                                 </div>
@@ -564,6 +564,13 @@ input[type="number"] {
         font-size: 1.5rem;
     }
 }
+
+.profile-form .input-field { display:flex; flex-direction:column; margin-bottom:0; }
+.profile-form .input-field > label { position:static!important; transform:none!important; order:-1; height:auto!important; padding:0 0 .4rem!important; color:#34495e!important; opacity:1!important; background:none!important; }
+.profile-form .input-field > label::after { display:none!important; }
+.profile-form .input-icon { display:none; }
+.profile-form .input-field > .form-control,.profile-form .input-field > .form-select { padding: .75rem 1rem!important; min-height:48px; height:auto!important; font-size:16px; }
+@media(max-width:767px){.profile-body{padding:1.25rem}.profile-container{padding:1rem 0}.profile-form .row{--bs-gutter-y:1rem}.profile-form .action-buttons{margin-top:1.5rem;gap:.75rem}}
 </style>
 
 <script>

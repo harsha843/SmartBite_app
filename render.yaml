@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: smartbite-demo
+    runtime: docker
+    plan: free
+    branch: fix/security-hardening
+    healthCheckPath: /healthz
+    envVars:
+      - key: SECRET_KEY
+        generateValue: true
+      - key: PORTFOLIO_DEMO
+        value: "1"
+      - key: DATABASE_PATH
+        value: /tmp/smartbite-demo.db
