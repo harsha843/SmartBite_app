@@ -8,14 +8,9 @@ from datetime import datetime
 from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash, check_password_hash
-import torch
-from torch import nn
-from torchvision import transforms, models
 from PIL import Image
 from dotenv import load_dotenv
-import cv2
 import json
-import numpy as np
 import base64
 from io import BytesIO
 # app.py
@@ -387,6 +382,10 @@ class NutritionAnalyzer:
     @staticmethod
     @lru_cache(maxsize=1)
     def _load_model_cached():
+        import torch
+        from torch import nn
+        from torchvision import models
+        torch.set_num_threads(1)
         try:
             model = models.resnet50(weights=None)
             num_ftrs = model.fc.in_features
@@ -396,8 +395,9 @@ class NutritionAnalyzer:
                 nn.Dropout(0.5),
                 nn.Linear(512, len(data_cat_nutrition)))
             
-            checkpoint = torch.load('resnet50_finetuned_model.pth', map_location=torch.device('cpu'), weights_only=True)
-            model.load_state_dict(checkpoint.get('state_dict', checkpoint))
+            checkpoint = torch.load('resnet50_finetuned_model.pth', map_location=torch.device('cpu'), weights_only=True, mmap=True)
+            model.load_state_dict(checkpoint.get('state_dict', checkpoint), assign=True)
+            del checkpoint
             model.eval()
             return model
         except Exception as e:
@@ -405,6 +405,7 @@ class NutritionAnalyzer:
 
     @staticmethod
     def preprocess_image(image_path):
+        from torchvision import transforms
         transform = transforms.Compose([
             transforms.Resize((224, 224)),
             transforms.ToTensor(),
@@ -415,6 +416,7 @@ class NutritionAnalyzer:
 
     @staticmethod
     def predict(image_path, model):
+        import torch
         try:
             img_tensor = NutritionAnalyzer.preprocess_image(image_path)
             with torch.inference_mode():
@@ -502,6 +504,8 @@ def face_login():
             image_data = request.form.get('image').split(",")[1]
             image_bytes = base64.b64decode(image_data)
             image = Image.open(BytesIO(image_bytes))
+            import cv2
+            import numpy as np
             image = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
             
             # Find all face locations and encodings in the current frame
@@ -599,6 +603,8 @@ def register():
                     image_data = face_data.split(",")[1]
                     image_bytes = base64.b64decode(image_data)
                     image = Image.open(BytesIO(image_bytes))
+                    import cv2
+                    import numpy as np
                     image = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
                     
                     # Find face encodings
