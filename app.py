@@ -33,7 +33,7 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax', S
 app.config['UPLOAD_FOLDER'] = 'static/uploads'
 app.config['ALLOWED_EXTENSIONS'] = {'png', 'jpg', 'jpeg'}
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max upload size
-app.config['DATABASE'] = 'nutrition_app.db'
+app.config['DATABASE'] = os.getenv('DATABASE_PATH', 'nutrition_app.db')
 
 # Ensure upload folder exists
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
@@ -332,8 +332,16 @@ class NutritionAnalyzer:
             return "Obese", "bg-danger"
 
     @staticmethod
-    @lru_cache(maxsize=1)
     def load_model():
+        try:
+            return NutritionAnalyzer._load_model_cached()
+        except Exception:
+            app.logger.exception('Model initialization failed')
+            return None
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _load_model_cached():
         try:
             model = models.resnet50(weights=None)
             num_ftrs = model.fc.in_features
@@ -348,8 +356,7 @@ class NutritionAnalyzer:
             model.eval()
             return model
         except Exception as e:
-            print(f"Model loading failed: {str(e)}")
-            return None
+            raise
 
     @staticmethod
     def preprocess_image(image_path):
@@ -999,6 +1006,10 @@ def ai_dietary_plan():
     
     # GET request - show empty form
     return render_template('ai_dietary_plan.html', ai_diet_plan=None)
+
+@app.route('/healthz')
+def healthz():
+    return jsonify(status='ok')
 
 if __name__ == '__main__':
     setup_database()
