@@ -983,7 +983,13 @@ def tracking():
     
     if request.method == 'POST':
         food_item = request.form.get('food_item', '').strip()
-        quantity = float(request.form.get('quantity', 100))
+        try:
+            quantity = float(request.form.get('quantity', 100))
+            if not math.isfinite(quantity) or not 0 < quantity <= 10000:
+                raise ValueError('Invalid quantity')
+        except (ValueError, TypeError):
+            flash('Enter a valid quantity between 0 and 10000 grams.', 'danger')
+            return redirect(url_for('tracking'))
         
         if not food_item:
             flash('Please enter a food item', 'danger')
@@ -1001,6 +1007,8 @@ def tracking():
                     "fats": float(request.form.get('fats', 0)),
                     "timestamp": datetime.now().isoformat()
                 }
+                if any(not math.isfinite(nutrition_info[k]) or nutrition_info[k] < 0 for k in ('calories', 'protein', 'carbs', 'fats')):
+                    raise ValueError('Invalid nutrition values')
                 add_food_entry(nutrition_info)
                 session.modified = True
                 flash('Manual entry added successfully!', 'success')
